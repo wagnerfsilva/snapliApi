@@ -1,5 +1,8 @@
 const express = require('express');
 const router = express.Router();
+const { restrictUploadOnly } = require('../middleware/auth');
+
+router.use(restrictUploadOnly);
 
 // Import route modules
 const authRoutes = require('./auth.routes');

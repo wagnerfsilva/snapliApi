@@ -7,7 +7,7 @@ const imageService = require('../services/image.service');
 const rekognitionService = require('../services/rekognition.service');
 const logger = require('../utils/logger');
 const { previewUrls } = require('../services/media-preview.service');
-const { assertEventAccess } = require('../services/event-access.service');
+const { assertEventAccess, fail } = require('../services/event-access.service');
 
 class PhotoController {
     /**
@@ -34,7 +34,13 @@ class PhotoController {
                 });
             }
 
-            assertEventAccess(req, event, true);
+            if (req.userRole === 'uploader') {
+                if (event.approvalStatus !== 'approved') {
+                    fail(409, 'Evento aguardando aprovação do administrador');
+                }
+            } else {
+                assertEventAccess(req, event, true);
+            }
             if (event.archivedAt) {
                 return res.status(409).json({
                     success: false,

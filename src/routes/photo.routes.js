@@ -22,7 +22,7 @@ router.get('/event/:eventId/gallery', authenticate, authorize('admin', 'fotograf
 router.post('/lambda-callback', photoController.lambdaCallback);
 
 // Admin/fotografo routes
-router.post('/upload', authenticate, authorize('admin', 'fotografo'), uploadMultiple, uploadValidation, validate, photoController.upload);
+router.post('/upload', authenticate, authorize('admin', 'fotografo', 'uploader'), uploadMultiple, uploadValidation, validate, photoController.upload);
 router.get('/event/:eventId', authenticate, authorize('admin', 'fotografo'), photoController.getByEvent);
 router.get('/:id', authenticate, authorize('admin', 'fotografo'), photoController.getById);
 router.get('/:id/download', authenticate, authorize('admin', 'fotografo'), photoController.getDownloadUrl);

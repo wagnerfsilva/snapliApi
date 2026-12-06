@@ -3,7 +3,7 @@ const { Op } = require('sequelize');
 const logger = require('../utils/logger');
 
 const SEARCH_RESULT_LIMIT = 8;
-const CREATABLE_ROLES = ['fotografo', 'organizador'];
+const CREATABLE_ROLES = ['fotografo', 'organizador', 'uploader'];
 
 async function searchParticipants(req, res, next, role) {
     try {
@@ -67,7 +67,7 @@ class UserController {
     }
 
     /**
-     * Create a new user (admin-only). Role restricted to fotografo/organizador —
+     * Create a new user (admin-only). Role restricted to fotografo/organizador/uploader —
      * this endpoint can never create an admin account.
      */
     async create(req, res, next) {
@@ -77,7 +77,7 @@ class UserController {
             if (!CREATABLE_ROLES.includes(role)) {
                 return res.status(400).json({
                     success: false,
-                    message: 'Role inválida. Permitido apenas: fotografo, organizador'
+                    message: 'Role inválida. Permitido apenas: fotografo, organizador, uploader'
                 });
             }
 

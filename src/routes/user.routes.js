@@ -26,8 +26,8 @@ const createUserValidation = [
         .isLength({ min: 6 })
         .withMessage('Senha deve ter no mínimo 6 caracteres'),
     body('role')
-        .isIn(['fotografo', 'organizador'])
-        .withMessage('Role deve ser fotografo ou organizador'),
+        .isIn(['fotografo', 'organizador', 'uploader'])
+        .withMessage('Role deve ser fotografo, organizador ou uploader'),
     body('pixKey')
         .optional({ nullable: true, checkFalsy: true })
         .isLength({ max: 255 })

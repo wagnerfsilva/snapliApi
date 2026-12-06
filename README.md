@@ -125,6 +125,14 @@ O script pede para digitar o nome do evento para confirmar. Requer migração `a
 - `GET /api/photos/event/:eventId` - Fotos do evento
 - `DELETE /api/photos/:id` - Deletar foto (admin)
 
+#### Conta somente para upload
+
+O admin pode criar uma conta com `role: "uploader"` em `POST /api/users` ou no painel em **Usuários de upload**, informando nome, email e senha. Essa conta usa o **uploader desktop atual**, sem nova versão: informe email, senha, ID do evento e pasta de fotos.
+
+O perfil permite somente login (`POST /api/auth/login`) e envio de fotos (`POST /api/photos/upload`), para qualquer evento aprovado e não arquivado, sem vínculo de fotógrafo e sem participação nas comissões. A API retorna apenas o resultado dos arquivos enviados, sem URLs das fotos. Eventos pendentes continuam bloqueados. Vídeos, leitura/exclusão/reprocessamento de fotos, eventos, vendas, buscas, downloads e demais rotas são negados quando chamados com o token dessa conta. Não há acesso ao painel web. Recursos públicos continuam acessíveis anonimamente, como para qualquer visitante.
+
+**Publicação:** execute `npm run migrate` no ambiente de destino antes de publicar a API, para adicionar o valor `uploader` ao ENUM; depois publique o painel. Cadastre a conta pelo admin após a publicação. Não é necessário recompilar ou distribuir o uploader. A conta pode ser desativada pelo admin para impedir novos uploads.
+
 ### Busca
 - `POST /api/search` - Buscar fotos por reconhecimento facial
 - `POST /api/search/camera` - Comparar foto da câmera

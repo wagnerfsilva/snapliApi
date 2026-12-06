@@ -3,6 +3,42 @@ const jwtConfig = require('../config/jwt');
 const { User } = require('../models');
 const logger = require('../utils/logger');
 
+// Public routes keep their anonymous behavior; a valid upload-only session cannot use them.
+const restrictUploadOnly = async (req, res, next) => {
+    if (req.method === 'POST' && ['/auth/login', '/photos/upload'].includes(req.path)) {
+        return next();
+    }
+
+    const authHeader = req.headers.authorization;
+    if (!authHeader || !authHeader.startsWith('Bearer ')) return next();
+
+    try {
+        let decoded;
+        try {
+            decoded = jwt.verify(authHeader.substring(7), jwtConfig.secret, {
+                issuer: jwtConfig.issuer,
+                audience: jwtConfig.audience
+            });
+        } catch (error) {
+            if (['TokenExpiredError', 'JsonWebTokenError', 'NotBeforeError'].includes(error.name)) {
+                return next();
+            }
+            throw error;
+        }
+
+        const user = await User.findByPk(decoded.userId);
+        if (user?.role === 'uploader') {
+            return res.status(403).json({
+                success: false,
+                message: 'Este usuário tem permissão somente para upload de fotos pelo uploader'
+            });
+        }
+        return next();
+    } catch (error) {
+        return next(error);
+    }
+};
+
 /**
  * Authentication middleware - validates JWT token
  */
@@ -130,5 +166,6 @@ const optionalAuth = async (req, res, next) => {
 module.exports = {
     authenticate,
     authorize,
-    optionalAuth
+    optionalAuth,
+    restrictUploadOnly
 };

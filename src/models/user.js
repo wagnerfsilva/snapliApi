@@ -26,7 +26,7 @@ module.exports = (sequelize, DataTypes) => {
             allowNull: false
         },
         role: {
-            type: DataTypes.ENUM('admin', 'fotografo', 'organizador'),
+            type: DataTypes.ENUM('admin', 'fotografo', 'organizador', 'uploader'),
             defaultValue: 'fotografo',
             allowNull: false
         },
