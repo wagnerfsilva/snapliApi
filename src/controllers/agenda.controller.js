@@ -72,6 +72,39 @@ class AgendaController {
         }
     }
 
+    async update(req, res, next) {
+        try {
+            const entry = await AgendaEntry.findOne({
+                where: { id: req.params.id, userId: req.userId }
+            });
+            if (!entry) {
+                return res.status(404).json({
+                    success: false,
+                    message: 'Compromisso não encontrado ou não pertence a você'
+                });
+            }
+            await entry.update({
+                title: req.body.title,
+                date: req.body.date,
+                description: req.body.description ?? ''
+            });
+            res.json({
+                success: true,
+                data: {
+                    item: {
+                        id: entry.id,
+                        title: entry.title,
+                        date: entry.date,
+                        description: entry.description,
+                        source: 'agenda'
+                    }
+                }
+            });
+        } catch (error) {
+            next(error);
+        }
+    }
+
     async delete(req, res, next) {
         try {
             const deleted = await AgendaEntry.destroy({

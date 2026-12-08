@@ -22,14 +22,21 @@ router.get('/', [
     })
 ], validate, controller.getAll);
 
-router.post('/', [
+const entryValidation = () => [
     body('title').isString().bail().trim().notEmpty()
         .withMessage('Título é obrigatório')
         .isLength({ max: 255 }).withMessage('Título deve ter no máximo 255 caracteres'),
     calendarDate(body('date')),
     body('description').optional().isString().bail()
         .isLength({ max: 5000 }).withMessage('Descrição deve ter no máximo 5000 caracteres')
-], validate, controller.create);
+];
+
+router.post('/', entryValidation(), validate, controller.create);
+
+router.put('/:id', [
+    param('id').isUUID().withMessage('Identificador do compromisso inválido'),
+    ...entryValidation()
+], validate, controller.update);
 
 router.delete('/:id', [
     param('id').isUUID().withMessage('Identificador do compromisso inválido')

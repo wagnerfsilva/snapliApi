@@ -1,7 +1,7 @@
 'use strict';
 
 jest.mock('../../src/models', () => ({
-    AgendaEntry: { findAll: jest.fn(), create: jest.fn(), destroy: jest.fn() },
+    AgendaEntry: { findAll: jest.fn(), findOne: jest.fn(), create: jest.fn(), destroy: jest.fn() },
     Event: { findAll: jest.fn() },
     User: { findByPk: jest.fn() }
 }));
@@ -206,6 +206,89 @@ test('unauthenticated and unsupported users cannot remove personal entries', asy
 test('delete failures are propagated without reporting success', async () => {
     AgendaEntry.destroy.mockRejectedValue(new Error('Delete failed'));
     const response = await request(app).delete(`/agenda/${entryId}`).auth(token(), { type: 'bearer' });
+    expect(response.status).toBe(500);
+    expect(response.body.success).toBe(false);
+});
+
+test.each(['admin', 'fotografo', 'organizador'])('%s can edit only their own personal entry', async role => {
+    const entry = {
+        id: entryId, userId: 'owner', title: 'Antes', date: '2026-11-13', description: 'Antes',
+        update: jest.fn(async function (data) { Object.assign(this, data); })
+    };
+    AgendaEntry.findOne.mockImplementation(async ({ where }) =>
+        where.id === entry.id && where.userId === entry.userId ? entry : null);
+    const data = { title: ' Aniversário ', date: '2026-12-11', description: 'Novo local', userId: 'owner', source: 'event' };
+    const denied = await request(app).put(`/agenda/${entryId}`)
+        .query({ userId: 'owner' }).auth(token(role, 'other-user'), { type: 'bearer' }).send(data);
+    expect(denied.status).toBe(404);
+    expect(denied.body.success).toBe(false);
+    expect(entry.update).not.toHaveBeenCalled();
+    expect(AgendaEntry.findOne).toHaveBeenLastCalledWith({
+        where: { id: entryId, userId: 'other-user' }
+    });
+
+    const updated = await request(app).put(`/agenda/${entryId}`)
+        .auth(token(role, 'owner'), { type: 'bearer' }).send({ ...data, userId: 'other' });
+    expect(updated.status).toBe(200);
+    expect(entry.update).toHaveBeenCalledWith({
+        title: 'Aniversário', date: '2026-12-11', description: 'Novo local'
+    });
+    expect(entry.userId).toBe('owner');
+    expect(updated.body.data.item).toEqual({
+        id: entryId, title: 'Aniversário', date: '2026-12-11', description: 'Novo local', source: 'agenda'
+    });
+    expect(Event.findAll).not.toHaveBeenCalled();
+});
+
+test.each([
+    ['invalid-id', { title: 'Evento', date: '2026-12-11' }],
+    [entryId, { title: '   ', date: '2026-12-11' }],
+    [entryId, { title: 'Evento', date: '2026-02-30' }],
+    [entryId, { title: 'Evento', date: '2026-12-11T00:00:00Z' }],
+    [entryId, { title: 'a'.repeat(256), date: '2026-12-11' }],
+    [entryId, { title: 'Evento', date: '2026-12-11', description: 'a'.repeat(5001) }],
+    [entryId, { date: '2026-12-11' }],
+    [entryId, { title: 'Evento' }]
+])('invalid update %# is rejected without querying the database', async (id, data) => {
+    const response = await request(app).put(`/agenda/${id}`)
+        .auth(token(), { type: 'bearer' }).send(data);
+    expect(response.status).toBe(400);
+    expect(response.body.errors.length).toBeGreaterThan(0);
+    expect(AgendaEntry.findOne).not.toHaveBeenCalled();
+});
+
+test('updating a missing entry returns 404', async () => {
+    AgendaEntry.findOne.mockResolvedValue(null);
+    const response = await request(app).put(`/agenda/${entryId}`)
+        .auth(token(), { type: 'bearer' }).send({ title: 'Evento', date: '2026-12-11' });
+    expect(response.status).toBe(404);
+    expect(response.body.success).toBe(false);
+});
+
+test('editing can clear the description', async () => {
+    const entry = {
+        id: entryId, description: 'Antes',
+        update: jest.fn(async function (data) { Object.assign(this, data); })
+    };
+    AgendaEntry.findOne.mockResolvedValue(entry);
+    const response = await request(app).put(`/agenda/${entryId}`)
+        .auth(token(), { type: 'bearer' }).send({ title: 'Evento', date: '2026-12-11', description: '' });
+    expect(response.status).toBe(200);
+    expect(response.body.data.item.description).toBe('');
+});
+
+test('unauthenticated and unsupported users cannot edit personal entries', async () => {
+    expect((await request(app).put(`/agenda/${entryId}`)).status).toBe(401);
+    expect((await request(app).put(`/agenda/${entryId}`)
+        .auth(token('client'), { type: 'bearer' })).status).toBe(403);
+    expect(AgendaEntry.findOne).not.toHaveBeenCalled();
+});
+
+test.each(['read', 'write'])('update %s failures propagate without reporting success', async operation => {
+    if (operation === 'read') AgendaEntry.findOne.mockRejectedValue(new Error('Read failed'));
+    else AgendaEntry.findOne.mockResolvedValue({ update: jest.fn().mockRejectedValue(new Error('Write failed')) });
+    const response = await request(app).put(`/agenda/${entryId}`)
+        .auth(token(), { type: 'bearer' }).send({ title: 'Evento', date: '2026-12-11' });
     expect(response.status).toBe(500);
     expect(response.body.success).toBe(false);
 });
