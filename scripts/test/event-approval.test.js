@@ -15,6 +15,7 @@ jest.mock('../../src/services/image.service', () => ({ getMetadata: jest.fn() })
 jest.mock('../../src/services/rekognition.service', () => ({ searchFacesByImage: jest.fn() }));
 jest.mock('../../src/services/video-upload.service', () => ({ start: jest.fn(), part: jest.fn(), finish: jest.fn(), cancel: jest.fn() }));
 jest.mock('../../src/services/media-preview.service', () => ({ previewUrls: jest.fn() }));
+jest.mock('../../src/services/email.service', () => ({ sendWithdrawalRequestEmail: jest.fn() }));
 jest.mock('../../src/utils/logger', () => ({ info: jest.fn(), error: jest.fn() }));
 
 const express = require('express');
@@ -26,6 +27,8 @@ const { Event, User, Photo, WithdrawalRequest, sequelize } = require('../../src/
 const storage = require('../../src/services/s3.service');
 const uploads = require('../../src/services/video-upload.service');
 const rekognition = require('../../src/services/rekognition.service');
+const emailService = require('../../src/services/email.service');
+const logger = require('../../src/utils/logger');
 const { errorHandler } = require('../../src/middleware/errorHandler');
 const app = express();
 app.use(express.json());
@@ -280,6 +283,7 @@ test('pending approval and missing PIX prevent withdrawals', async () => {
     users[photographerId].pixKey = null;
     expect((await send('post', '/withdrawals', { eventId, amount: 10 })).status).toBe(400);
     expect(WithdrawalRequest.create).not.toHaveBeenCalled();
+    expect(emailService.sendWithdrawalRequestEmail).not.toHaveBeenCalled();
 });
 
 test('both beneficiaries can reserve independently and cannot choose the other commission', async () => {
@@ -295,6 +299,42 @@ test('both beneficiaries can reserve independently and cannot choose the other c
     expect(photoBalance.body.data).toMatchObject({ commissionType: 'photographer', balance: { commissionTotal: 50, availableBalance: 10 } });
     expect(organizerBalance.body.data).toMatchObject({ commissionType: 'organizer', balance: { commissionTotal: 15, availableBalance: 5 } });
     expect(Event.findByPk).toHaveBeenCalledWith(eventId, { transaction, lock: 'UPDATE' });
+    expect(emailService.sendWithdrawalRequestEmail).toHaveBeenNthCalledWith(1, withdrawals[0], event, users[organizerId]);
+    expect(emailService.sendWithdrawalRequestEmail).toHaveBeenNthCalledWith(2, withdrawals[1], event, users[photographerId]);
+});
+
+test('withdrawal email is sent after the transaction commits', async () => {
+    event.approvalStatus = 'approved';
+    let committed = false;
+    sequelize.transaction.mockImplementation(async callback => {
+        const result = await callback(transaction);
+        expect(emailService.sendWithdrawalRequestEmail).not.toHaveBeenCalled();
+        committed = true;
+        return result;
+    });
+    emailService.sendWithdrawalRequestEmail.mockImplementation(async () => {
+        expect(committed).toBe(true);
+    });
+    expect((await send('post', '/withdrawals', { eventId, amount: 10 })).status).toBe(201);
+    expect(emailService.sendWithdrawalRequestEmail).toHaveBeenCalledTimes(1);
+});
+
+test('failed withdrawal persistence does not send an email', async () => {
+    event.approvalStatus = 'approved';
+    sequelize.transaction.mockRejectedValue(new Error('Commit failed'));
+    expect((await send('post', '/withdrawals', { eventId, amount: 10 })).status).toBe(500);
+    expect(emailService.sendWithdrawalRequestEmail).not.toHaveBeenCalled();
+});
+
+test('email failure is logged without failing or duplicating the saved withdrawal', async () => {
+    event.approvalStatus = 'approved';
+    emailService.sendWithdrawalRequestEmail.mockRejectedValue(new Error('Provider unavailable'));
+    const response = await send('post', '/withdrawals', { eventId, amount: 10 });
+    expect(response.status).toBe(201);
+    expect(withdrawals).toHaveLength(1);
+    expect(logger.error).toHaveBeenCalledWith('Falha ao enviar email de resgate (solicitação já criada)', {
+        withdrawalRequestId: withdrawals[0].id, error: 'Provider unavailable'
+    });
 });
 
 test('duplicate concurrent withdrawals reserve only once; rejecting frees that commission', async () => {
@@ -305,6 +345,7 @@ test('duplicate concurrent withdrawals reserve only once; rejecting frees that c
     ]);
     expect(results.map(result => result.status).sort()).toEqual([201, 400]);
     expect(withdrawals).toHaveLength(1);
+    expect(emailService.sendWithdrawalRequestEmail).toHaveBeenCalledTimes(1);
     expect((await send('patch', '/withdrawals/withdrawal-0/status', { status: 'rejected' }, 'admin')).status).toBe(200);
     expect((await send('post', '/withdrawals', { eventId, amount: 50 })).status).toBe(201);
 });
@@ -320,4 +361,51 @@ test('each beneficiary sees only their own withdrawal history after reassignment
     expect(current.body.data.balance.availableBalance).toBe(10);
     expect((await send('get', '/withdrawals', undefined, 'fotografo', otherId)).body.data.withdrawalRequests).toEqual([]);
     expect(withdrawals[0]).toMatchObject({ photographerId, amount: 40, pixKey: 'photo-pix' });
+});
+
+describe('withdrawal notification email', () => {
+    let service;
+    const withdrawal = { id: 'withdrawal-123', photographerId, amount: '1234.56', pixKey: 'saved-pix', notes: '<b>Urgente & importante</b>' };
+    const beneficiary = { name: 'Maria <Silva>', email: 'maria@example.com', pixKey: 'changed-pix' };
+
+    beforeEach(() => {
+        const actual = jest.requireActual('../../src/services/email.service');
+        service = Object.create(Object.getPrototypeOf(actual));
+        service.transporter = { sendMail: jest.fn().mockResolvedValue({ messageId: 'test' }) };
+    });
+
+    test('sends payment-style HTML and plain text to the requested admin using the saved PIX', async () => {
+        await service.sendWithdrawalRequestEmail(withdrawal, { name: 'Evento <Teste>' }, beneficiary);
+        const [mail] = service.transporter.sendMail.mock.calls[0];
+        expect(mail.to).toBe('wagnerdesignweb@gmail.com');
+        expect(mail.subject).toBe('Solicitação de resgate de comissão - Snapli');
+        expect(mail.html).toContain('background-color: #09090B');
+        expect(mail.html).toContain('background-color: #1C1C21');
+        expect(mail.html).toContain('#C8FF00');
+        expect(mail.html).toContain('Fotógrafo');
+        expect(mail.html).toContain('Maria &lt;Silva&gt;');
+        expect(mail.html).toContain('Evento &lt;Teste&gt;');
+        expect(mail.html).toContain('&lt;b&gt;Urgente &amp; importante&lt;/b&gt;');
+        expect(mail.html).not.toContain('changed-pix');
+        expect(mail.text).toContain('Valor solicitado: R$ 1.234,56');
+        expect(mail.text).toContain('Chave PIX: saved-pix');
+        expect(mail.text).toContain('Email: maria@example.com');
+        expect(mail.html).toContain('/admin/withdrawals');
+        expect(mail.text).toContain('/admin/withdrawals');
+    });
+
+    test('supports organizers without notes via the existing Resend transport', async () => {
+        service.resendClient = { emails: { send: jest.fn().mockResolvedValue({ data: { id: 'test' } }) } };
+        await service.sendWithdrawalRequestEmail({ ...withdrawal, photographerId: null, organizerId, notes: null }, event, beneficiary);
+        const [mail] = service.resendClient.emails.send.mock.calls[0];
+        expect(mail.to).toEqual(['wagnerdesignweb@gmail.com']);
+        expect(mail.html).toContain('Organizador');
+        expect(mail.html).not.toContain('Observações');
+        expect(service.transporter.sendMail).not.toHaveBeenCalled();
+    });
+
+    test('propagates provider failures so the controller can log the saved request ID', async () => {
+        service.transporter.sendMail.mockRejectedValue(new Error('SMTP failed'));
+        await expect(service.sendWithdrawalRequestEmail(withdrawal, event, beneficiary)).rejects.toThrow('SMTP failed');
+    });
 });

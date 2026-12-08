@@ -281,6 +281,104 @@ Snapli - ${new Date().getFullYear()}
         }
     }
 
+    async sendWithdrawalRequestEmail(withdrawalRequest, event, beneficiary) {
+        const escapeHtml = value => String(value ?? '').replace(/[&<>"']/g, char => ({
+            '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+        })[char]);
+        const beneficiaryType = withdrawalRequest.photographerId ? 'Fotógrafo' : 'Organizador';
+        const amount = Number(withdrawalRequest.amount).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
+        const adminUrl = `${process.env.FRONTEND_URL || 'http://localhost:5173'}/admin/withdrawals`;
+        const details = [
+            ['Solicitação', withdrawalRequest.id],
+            ['Evento', event.name],
+            [beneficiaryType, beneficiary.name],
+            ['Email', beneficiary.email],
+            ['Valor solicitado', amount],
+            ['Chave PIX', withdrawalRequest.pixKey],
+            ...(withdrawalRequest.notes ? [['Observações', withdrawalRequest.notes]] : [])
+        ];
+        const mailOptions = {
+            from: process.env.SMTP_FROM || 'Snapli <noreply@snapli.com.br>',
+            to: 'wagnerdesignweb@gmail.com',
+            subject: 'Solicitação de resgate de comissão - Snapli',
+            html: `<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Solicitação de resgate de comissão</title>
+</head>
+<body style="margin: 0; padding: 0; background-color: #09090B; font-family: 'Segoe UI', Arial, Helvetica, sans-serif;">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background-color: #09090B;">
+<tr><td align="center" style="padding: 40px 16px;">
+<table role="presentation" width="600" cellpadding="0" cellspacing="0" style="max-width: 600px; width: 100%;">
+  <tr><td align="center" style="padding-bottom: 32px;">
+    <span style="font-size: 26px; font-weight: 700; letter-spacing: -0.5px;">
+      <span style="color: #C8FF00;">snap</span><span style="color: #FAFAFA;">li</span>
+    </span>
+  </td></tr>
+  <tr><td>
+    <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background-color: #1C1C21; border: 1px solid rgba(255,255,255,0.08); border-radius: 16px;">
+      <tr><td align="center" style="padding: 40px 40px 0 40px;">
+        <div style="width: 56px; height: 56px; border-radius: 50%; background-color: rgba(200,255,0,0.15); text-align: center; line-height: 56px; margin: 0 auto 20px auto;">
+          <span style="font-size: 28px; color: #C8FF00;">&#36;</span>
+        </div>
+        <h1 style="margin: 0; font-size: 24px; font-weight: 700; color: #FAFAFA; letter-spacing: -0.3px;">Solicitação de resgate</h1>
+        <p style="margin: 8px 0 0 0; font-size: 15px; color: #71717A;">Uma comissão aguarda sua análise</p>
+      </td></tr>
+      <tr><td style="padding: 24px 40px;"><div style="border-top: 1px solid rgba(255,255,255,0.08);"></div></td></tr>
+      <tr><td style="padding: 0 40px;">
+        <p style="margin: 0; font-size: 15px; color: #A1A1AA; line-height: 1.6;">
+          Uma nova solicitação de resgate de comissão foi registrada. Confira os dados abaixo e acesse o painel para analisar.
+        </p>
+      </td></tr>
+      <tr><td style="padding: 24px 40px;">
+        <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background-color: rgba(255,255,255,0.04); border: 1px solid rgba(255,255,255,0.06); border-radius: 12px;">
+          ${details.map(([label, value]) => `<tr><td style="padding: 16px 20px; border-bottom: 1px solid rgba(255,255,255,0.06);">
+            <span style="font-size: 13px; color: #71717A;">${label}</span><br>
+            <span style="font-size: ${label === 'Valor solicitado' ? '20' : '15'}px; color: ${label === 'Valor solicitado' ? '#C8FF00' : '#FAFAFA'}; font-weight: 600; white-space: pre-wrap; word-break: break-word;">${escapeHtml(value)}</span>
+          </td></tr>`).join('')}
+        </table>
+      </td></tr>
+      <tr><td align="center" style="padding: 8px 40px 32px 40px;">
+        <a href="${escapeHtml(adminUrl)}" target="_blank" style="display: inline-block; background-color: #C8FF00; color: #09090B; font-size: 16px; font-weight: 700; text-decoration: none; padding: 16px 40px; border-radius: 12px;">Analisar Resgate</a>
+      </td></tr>
+      <tr><td style="padding: 0 40px 32px 40px;">
+        <p style="margin: 0; font-size: 12px; color: #52525B; line-height: 1.5; word-break: break-all;">
+          Se o botão não funcionar, copie e cole este link no navegador:<br>
+          <a href="${escapeHtml(adminUrl)}" style="color: #C8FF00; text-decoration: underline;">${escapeHtml(adminUrl)}</a>
+        </p>
+      </td></tr>
+    </table>
+  </td></tr>
+  <tr><td align="center" style="padding: 32px 40px 0 40px;">
+    <p style="margin: 0; font-size: 12px; color: #52525B; line-height: 1.6;">Este email foi enviado por <strong style="color: #71717A;">Snapli</strong> porque houve uma solicitação de resgate de comissão.</p>
+    <p style="margin: 12px 0 0 0; font-size: 11px; color: #3F3F46;">&copy; ${new Date().getFullYear()} Snapli. Todos os direitos reservados.</p>
+  </td></tr>
+</table>
+</td></tr>
+</table>
+</body>
+</html>`,
+            text: `SOLICITAÇÃO DE RESGATE DE COMISSÃO
+
+${details.map(([label, value]) => `${label}: ${value}`).join('\n')}
+
+Status: Aguardando análise
+Analisar resgate: ${adminUrl}
+
+--
+Snapli - ${new Date().getFullYear()}`
+        };
+        if (this.resendClient) {
+            await this.sendViaResend(mailOptions);
+        } else {
+            await this.transporter.sendMail(mailOptions);
+        }
+        logger.info(`Email de solicitação de resgate enviado: ${withdrawalRequest.id}`);
+        return true;
+    }
+
     /**
      * Send order confirmation email
      */

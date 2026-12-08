@@ -109,6 +109,8 @@ Fotógrafos acessam eventos criados por eles ou associados ao seu `photographerI
 
 Use `GET /api/events?approvalStatus=pending` ou `approved` para filtrar a aprovação. A listagem mantém `requestedAmount` para o organizador e acrescenta `photographerRequestedAmount`, `organizerBalance` e `photographerBalance`, com comissão e saldo calculados em centavos. A busca limitada de fotógrafos ativos para associação é `GET /api/users/search-photographers?q=...` (somente admin, mínimo de 2 caracteres).
 
+Após salvar uma solicitação de resgate (`POST /api/withdrawals`), de organizador ou fotógrafo, a API envia um aviso para `wagnerdesignweb@gmail.com` pelo transporte de email existente, com o layout da confirmação de pagamento, dados do evento, solicitante, valor, chave PIX, observações e link para `/admin/withdrawals`. Falhas de envio são registradas no log com o ID da solicitação, sem desfazer o resgate ou alterar a resposta de criação.
+
 **Publicação:** aplicar a migração `20261119000001-add-photographer-and-event-approval.js` pelo comando existente `npm run migrate`, no ambiente de destino, antes de iniciar a nova API; depois publicar o painel. Coordenar a troca de todas as instâncias para que código antigo não ignore a aprovação durante a transição. A migração libera os eventos existentes sem alterar seus estados ativo/inativo/arquivado nem suas comissões, não atribui fotógrafos e mantém os saques anteriores como organizador. Não preencher aprovador/data fictícios para o legado. A reversão é recusada se houver qualquer saque de fotógrafo, evitando apagar esse histórico.
 
 ### Arquivamento de evento (script local, somente admin)

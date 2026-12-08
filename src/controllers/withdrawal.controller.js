@@ -1,5 +1,6 @@
 const { WithdrawalRequest, Event, User, sequelize } = require('../models');
 const commissionService = require('../services/commission.service');
+const emailService = require('../services/email.service');
 const { fail } = require('../services/event-access.service');
 const logger = require('../utils/logger');
 
@@ -43,7 +44,7 @@ class WithdrawalController {
             if (!/^\d+(\.\d{1,2})?$/.test(String(amount)) || Number(amount) <= 0 || Number(amount) > 99999999.99) {
                 fail(400, 'Informe um valor positivo com até duas casas decimais');
             }
-            const withdrawalRequest = await sequelize.transaction(async transaction => {
+            const { withdrawalRequest, event, beneficiary } = await sequelize.transaction(async transaction => {
                 const event = await Event.findByPk(eventId, { transaction, lock: transaction.LOCK.UPDATE });
                 if (!event) fail(404, 'Evento não encontrado');
                 if (event[fields.id] !== req.userId) fail(403, 'Você não é o beneficiário desta comissão');
@@ -57,7 +58,7 @@ class WithdrawalController {
                 if (Math.round(Number(amount) * 100) > Math.round(balance.availableBalance * 100)) {
                     fail(400, `Valor solicitado excede o saldo disponível (R$ ${balance.availableBalance.toFixed(2)})`);
                 }
-                return WithdrawalRequest.create({
+                const withdrawalRequest = await WithdrawalRequest.create({
                     eventId,
                     organizerId: type === 'organizer' ? req.userId : null,
                     photographerId: type === 'photographer' ? req.userId : null,
@@ -66,8 +67,17 @@ class WithdrawalController {
                     pixKey: beneficiary.pixKey,
                     status: 'pending'
                 }, { transaction });
+                return { withdrawalRequest, event, beneficiary };
             });
             logger.info(`Solicitação de resgate criada: ${withdrawalRequest.id} - evento ${eventId} - ${type} ${req.userId}`);
+            try {
+                await emailService.sendWithdrawalRequestEmail(withdrawalRequest, event, beneficiary);
+            } catch (emailError) {
+                logger.error('Falha ao enviar email de resgate (solicitação já criada)', {
+                    withdrawalRequestId: withdrawalRequest.id,
+                    error: emailError.message
+                });
+            }
             res.status(201).json({
                 success: true,
                 message: 'Solicitação de resgate criada com sucesso',
