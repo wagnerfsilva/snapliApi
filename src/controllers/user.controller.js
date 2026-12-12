@@ -105,7 +105,7 @@ class UserController {
 
     /**
      * Update name/email/pixKey of a user (admin-only), with optional password
-     * replacement for photographers. Role is not editable.
+     * replacement for photographers and organizers. Role is not editable.
      */
     async update(req, res, next) {
         try {
@@ -120,10 +120,10 @@ class UserController {
                 });
             }
 
-            if (password !== undefined && user.role !== 'fotografo') {
+            if (password !== undefined && !['fotografo', 'organizador'].includes(user.role)) {
                 return res.status(400).json({
                     success: false,
-                    message: 'A alteração de senha está disponível somente para fotógrafos'
+                    message: 'A alteração de senha está disponível somente para fotógrafos e organizadores'
                 });
             }
 

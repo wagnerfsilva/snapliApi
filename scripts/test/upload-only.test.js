@@ -217,9 +217,9 @@ test('admin deactivation prevents uploads even with a previously issued token', 
     expect(storage.uploadOriginal).not.toHaveBeenCalled();
 });
 
-test('admin can replace a photographer password without returning it or changing the role', async () => {
+test.each(['fotografo', 'organizador'])('admin can replace a %s password without returning it or changing the role', async (role) => {
     const adminId = '33333333-3333-4333-8333-333333333333';
-    user.role = 'fotografo';
+    user.role = role;
     User.findByPk.mockImplementation(async id => (
         id === adminId ? { id: adminId, role: 'admin', isActive: true } : user
     ));
@@ -229,14 +229,14 @@ test('admin can replace a photographer password without returning it or changing
         .send({ password: 'new-test-password', role: 'admin' });
     expect(response.status).toBe(200);
     expect(user.update).toHaveBeenCalledWith(expect.objectContaining({ password: 'new-test-password' }));
-    expect(user.role).toBe('fotografo');
+    expect(user.role).toBe(role);
     expect(response.body.data.user.password).toBeUndefined();
     expect(JSON.stringify(response.body)).not.toContain('new-test-password');
 });
 
-test('editing a photographer without password preserves the existing password', async () => {
+test.each(['fotografo', 'organizador'])('editing a %s without password preserves the existing password', async (role) => {
     const adminId = '33333333-3333-4333-8333-333333333333';
-    user.role = 'fotografo';
+    user.role = role;
     user.password = 'existing-hash';
     User.findByPk.mockImplementation(async id => (
         id === adminId ? { id: adminId, role: 'admin', isActive: true } : user
@@ -263,12 +263,12 @@ test('invalid passwords are rejected without echoing the supplied value', async 
     expect(user.update).not.toHaveBeenCalled();
 });
 
-test('only authenticated admins can replace passwords, and only for photographers', async () => {
+test('only authenticated admins can replace passwords, and only for photographers and organizers', async () => {
     const adminId = '33333333-3333-4333-8333-333333333333';
     User.findByPk.mockImplementation(async id => (
         id === adminId ? { id: adminId, role: 'admin', isActive: true } : user
     ));
-    for (const role of ['admin', 'organizador', 'uploader']) {
+    for (const role of ['admin', 'uploader']) {
         user.role = role;
         const response = await request(app).patch(`/api/users/${userId}`)
             .auth(token({ userId: adminId }), { type: 'bearer' }).send({ password: 'new-test-password' });
