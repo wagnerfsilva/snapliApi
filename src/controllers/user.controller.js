@@ -104,19 +104,26 @@ class UserController {
     }
 
     /**
-     * Update name/email/pixKey of a user (admin-only). Password and role are not
-     * editable through this endpoint.
+     * Update name/email/pixKey of a user (admin-only), with optional password
+     * replacement for photographers. Role is not editable.
      */
     async update(req, res, next) {
         try {
             const { id } = req.params;
-            const { name, email, pixKey } = req.body;
+            const { name, email, pixKey, password } = req.body;
 
             const user = await User.findByPk(id);
             if (!user) {
                 return res.status(404).json({
                     success: false,
                     message: 'Usuário não encontrado'
+                });
+            }
+
+            if (password !== undefined && user.role !== 'fotografo') {
+                return res.status(400).json({
+                    success: false,
+                    message: 'A alteração de senha está disponível somente para fotógrafos'
                 });
             }
 
@@ -133,7 +140,8 @@ class UserController {
             await user.update({
                 name: name ?? user.name,
                 email: email ?? user.email,
-                pixKey: pixKey === undefined ? user.pixKey : (pixKey || null)
+                pixKey: pixKey === undefined ? user.pixKey : (pixKey || null),
+                ...(password !== undefined ? { password } : {})
             });
 
             logger.info(`Usuário atualizado: ${user.id} - ${user.email}`);

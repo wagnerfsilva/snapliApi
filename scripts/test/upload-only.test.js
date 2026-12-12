@@ -216,3 +216,68 @@ test('admin deactivation prevents uploads even with a previously issued token', 
     expect((await upload(uploadToken)).status).toBe(401);
     expect(storage.uploadOriginal).not.toHaveBeenCalled();
 });
+
+test('admin can replace a photographer password without returning it or changing the role', async () => {
+    const adminId = '33333333-3333-4333-8333-333333333333';
+    user.role = 'fotografo';
+    User.findByPk.mockImplementation(async id => (
+        id === adminId ? { id: adminId, role: 'admin', isActive: true } : user
+    ));
+    user.update.mockImplementation(async values => Object.assign(user, values));
+    const response = await request(app).patch(`/api/users/${userId}`)
+        .auth(token({ userId: adminId }), { type: 'bearer' })
+        .send({ password: 'new-test-password', role: 'admin' });
+    expect(response.status).toBe(200);
+    expect(user.update).toHaveBeenCalledWith(expect.objectContaining({ password: 'new-test-password' }));
+    expect(user.role).toBe('fotografo');
+    expect(response.body.data.user.password).toBeUndefined();
+    expect(JSON.stringify(response.body)).not.toContain('new-test-password');
+});
+
+test('editing a photographer without password preserves the existing password', async () => {
+    const adminId = '33333333-3333-4333-8333-333333333333';
+    user.role = 'fotografo';
+    user.password = 'existing-hash';
+    User.findByPk.mockImplementation(async id => (
+        id === adminId ? { id: adminId, role: 'admin', isActive: true } : user
+    ));
+    user.update.mockImplementation(async values => Object.assign(user, values));
+    const response = await request(app).patch(`/api/users/${userId}`)
+        .auth(token({ userId: adminId }), { type: 'bearer' }).send({ name: 'Updated' });
+    expect(response.status).toBe(200);
+    expect(user.name).toBe('Updated');
+    expect(user.password).toBe('existing-hash');
+    expect(user.update.mock.calls[0][0]).not.toHaveProperty('password');
+});
+
+test('invalid passwords are rejected without echoing the supplied value', async () => {
+    user.role = 'admin';
+    for (const password of ['', 'short', null, 123456, { secret: 'sensitive' }]) {
+        const response = await send('patch', `/users/${userId}`, { password });
+        expect(response.status).toBe(400);
+        expect(response.body.errors).toEqual(expect.arrayContaining([
+            expect.objectContaining({ field: 'password' })
+        ]));
+        expect(response.body.errors.every(error => !Object.hasOwn(error, 'value'))).toBe(true);
+    }
+    expect(user.update).not.toHaveBeenCalled();
+});
+
+test('only authenticated admins can replace passwords, and only for photographers', async () => {
+    const adminId = '33333333-3333-4333-8333-333333333333';
+    User.findByPk.mockImplementation(async id => (
+        id === adminId ? { id: adminId, role: 'admin', isActive: true } : user
+    ));
+    for (const role of ['admin', 'organizador', 'uploader']) {
+        user.role = role;
+        const response = await request(app).patch(`/api/users/${userId}`)
+            .auth(token({ userId: adminId }), { type: 'bearer' }).send({ password: 'new-test-password' });
+        expect(response.status).toBe(400);
+    }
+    for (const role of ['fotografo', 'organizador', 'uploader']) {
+        user.role = role;
+        expect((await send('patch', `/users/${userId}`, { password: 'new-test-password' })).status).toBe(403);
+    }
+    expect((await request(app).patch(`/api/users/${userId}`).send({ password: 'new-test-password' })).status).toBe(401);
+    expect(user.update).not.toHaveBeenCalled();
+});

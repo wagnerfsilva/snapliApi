@@ -35,6 +35,13 @@ const createUserValidation = [
 ];
 
 const updateUserValidation = [
+    body('password')
+        .optional()
+        .isString()
+        .withMessage('Senha inválida')
+        .bail()
+        .isLength({ min: 6 })
+        .withMessage('Senha deve ter no mínimo 6 caracteres'),
     body('name')
         .optional()
         .notEmpty()

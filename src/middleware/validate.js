@@ -13,7 +13,7 @@ const validate = (req, res, next) => {
             errors: errors.array().map(err => ({
                 field: err.path,
                 message: err.msg,
-                value: err.value
+                value: /password/i.test(err.path) ? undefined : err.value
             }))
         });
     }

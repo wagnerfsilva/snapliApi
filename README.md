@@ -135,6 +135,8 @@ O script pede para digitar o nome do evento para confirmar. Requer migração `a
 
 O admin pode criar uma conta com `role: "uploader"` em `POST /api/users` ou no painel em **Usuários de upload**, informando nome, email e senha. Essa conta usa o **uploader desktop atual**, sem nova versão: informe email, senha, ID do evento e pasta de fotos.
 
+Em `PATCH /api/users/:id` (somente admin), `password` é opcional e permite substituir a senha apenas de fotógrafos, com no mínimo 6 caracteres. Omitir o campo preserva a senha; enviá-lo vazio ou inválido retorna 400. A senha é armazenada com o hash do modelo e não aparece na resposta, inclusive nos erros de validação. Nome, email e chave PIX continuam editáveis como antes; o perfil não é alterado.
+
 O perfil permite somente login (`POST /api/auth/login`) e envio de fotos (`POST /api/photos/upload`), para qualquer evento aprovado e não arquivado, sem vínculo de fotógrafo e sem participação nas comissões. A API retorna apenas o resultado dos arquivos enviados, sem URLs das fotos. Eventos pendentes continuam bloqueados. Vídeos, leitura/exclusão/reprocessamento de fotos, eventos, vendas, buscas, downloads e demais rotas são negados quando chamados com o token dessa conta. Não há acesso ao painel web. Recursos públicos continuam acessíveis anonimamente, como para qualquer visitante.
 
 **Publicação:** execute `npm run migrate` no ambiente de destino antes de publicar a API, para adicionar o valor `uploader` ao ENUM; depois publique o painel. Cadastre a conta pelo admin após a publicação. Não é necessário recompilar ou distribuir o uploader. A conta pode ser desativada pelo admin para impedir novos uploads.
