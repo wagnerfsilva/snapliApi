@@ -3,15 +3,16 @@
 const { spawnSync } = require('node:child_process');
 
 jest.mock('../../src/models', () => ({
-    sequelize: { query: jest.fn(), transaction: jest.fn() },
+    sequelize: { query: jest.fn(), transaction: jest.fn(), escape: value => `'${value}'` },
     Event: { findAndCountAll: jest.fn(), findByPk: jest.fn() },
     Photo: {},
     User: { findByPk: jest.fn() },
+    EventPhotographer: { findAll: jest.fn(), findOne: jest.fn() },
     WithdrawalRequest: { create: jest.fn() }
 }));
 jest.mock('../../src/utils/logger', () => ({ error: jest.fn(), info: jest.fn() }));
 
-const { sequelize, Event, User, WithdrawalRequest } = require('../../src/models');
+const { sequelize, Event, EventPhotographer, User, WithdrawalRequest } = require('../../src/models');
 const commissionService = require('../../src/services/commission.service');
 const eventController = require('../../src/controllers/event.controller');
 const withdrawalController = require('../../src/controllers/withdrawal.controller');
@@ -48,9 +49,12 @@ beforeEach(() => {
     sequelize.query.mockImplementation(async (sql, { replacements }) => executeSql(
         sql.replace(/:eventIds/g, (replacements.eventIds || []).map(id => `'${id}'`).join(','))
             .replace(/:eventId/g, `'${replacements.eventId}'`)
+            .replace(/:userId/g, `'${replacements.userId}'`)
             .replace(/:statuses/g, (replacements.statuses || []).map(status => `'${status}'`).join(','))
     ));
     Event.findAndCountAll.mockResolvedValue({ count: 0, rows: [] });
+    EventPhotographer.findAll.mockResolvedValue([]);
+    EventPhotographer.findOne.mockResolvedValue(null);
 });
 
 async function listedRevenue(eventId) {
@@ -139,45 +143,120 @@ test('does not expose negative available balances after existing withdrawals', a
     expect(balance.availableBalance).toBe(0);
 });
 
-test('real SQL isolates both commission reserves and open requests on the same event', async () => {
+const link = (photographerId, fields) => ({
+    eventId: 'event-a', photographerId, commissionType: 'percentage', commissionPercentage: 50, fixedAmount: null,
+    photographer: { id: photographerId, name: photographerId, email: `${photographerId}@example.com` }, ...fields
+});
+
+test('real SQL isolates the organizer and each photographer reserves and open requests on the same event', async () => {
     adjustment = `
         INSERT INTO withdrawal_requests VALUES
             ('event-a', 1, 'pending', 'organizer-a', NULL),
-            ('event-a', 5, 'paid', NULL, 'former-photographer'),
-            ('event-a', 20, 'rejected', NULL, 'former-photographer'),
-            ('event-b', 99, 'pending', NULL, 'photographer-b');
+            ('event-a', 5, 'paid', NULL, 'photographer-a'),
+            ('event-a', 20, 'rejected', NULL, 'photographer-a'),
+            ('event-a', 7, 'pending', NULL, 'photographer-b'),
+            ('event-b', 99, 'pending', NULL, 'photographer-a');
     `;
-    const event = {
-        id: 'event-a', organizerId: 'organizer-a', organizerCommissionPercentage: 10,
-        photographerId: 'new-photographer', photographerCommissionPercentage: 50
-    };
+    const event = { id: 'event-a', organizerId: 'organizer-a', organizerCommissionPercentage: 10 };
+    const links = [link('photographer-a'), link('photographer-b', { commissionType: 'fixed', commissionPercentage: null, fixedAmount: 40 })];
+    EventPhotographer.findAll.mockResolvedValue(links);
+    EventPhotographer.findOne.mockImplementation(async ({ where }) => links.find(item => item.photographerId === where.photographerId) || null);
     expect(await commissionService.getOrganizerEventBalance(event)).toMatchObject({
         totalRevenue: 30, commissionTotal: 3, reservedOrPaidTotal: 1, availableBalance: 2
     });
-    expect(await commissionService.getEventCommissionBalance(event, 'photographer')).toMatchObject({
+    expect(await commissionService.getEventCommissionBalance(event, 'photographer', { userId: 'photographer-a' })).toMatchObject({
         totalRevenue: 30, commissionTotal: 15, reservedOrPaidTotal: 5, availableBalance: 10
     });
+    expect(await commissionService.getEventCommissionBalance(event, 'photographer', { userId: 'photographer-b' })).toEqual({
+        commissionType: 'fixed', commissionTotal: 40, reservedOrPaidTotal: 7, availableBalance: 33
+    });
     expect(await commissionService.hasOpenWithdrawalRequest(event.id, 'organizer')).toBe(true);
-    expect(await commissionService.hasOpenWithdrawalRequest(event.id, 'photographer')).toBe(false);
+    expect(await commissionService.hasOpenWithdrawalRequest(event.id, 'photographer', { userId: 'photographer-a' })).toBe(false);
+    expect(await commissionService.hasOpenWithdrawalRequest(event.id, 'photographer', { userId: 'photographer-b' })).toBe(true);
     expect(await listedRevenue(event.id)).toBe(30);
-    const listed = Event.findAndCountAll.mock.results.at(-1);
-    const { rows } = await listed.value;
+    const { rows } = await Event.findAndCountAll.mock.results.at(-1).value;
     expect(rows[0].organizerBalance.reservedOrPaidTotal).toBe(1);
-    expect(rows[0].photographerBalance.reservedOrPaidTotal).toBe(5);
     expect(rows[0].requestedAmount).toBe(1);
-    expect(rows[0].photographerRequestedAmount).toBe(5);
+    expect(rows[0].photographers.map(item => [item.photographerId, item.balance.availableBalance])).toEqual([
+        ['photographer-a', 10], ['photographer-b', 33]
+    ]);
+});
+
+async function listedAs(req) {
+    adjustment = `INSERT INTO withdrawal_requests VALUES ('event-a', 5, 'paid', NULL, 'photographer-a');`;
+    EventPhotographer.findAll.mockResolvedValue([
+        link('photographer-a', { commissionType: 'fixed', commissionPercentage: null, fixedAmount: 40 }),
+        link('photographer-b')
+    ]);
+    const event = { id: 'event-a', organizerCommissionPercentage: 10, setDataValue(key, value) { this[key] = value; } };
+    Event.findAndCountAll.mockResolvedValue({ count: 1, rows: [event] });
+    const res = { json: jest.fn() };
+    await eventController.getAll({ query: {}, ...req }, res, jest.fn());
+    return JSON.parse(JSON.stringify(event));
+}
+
+test('an event listing hides every sales figure from a fixed-amount photographer and shows only their own link', async () => {
+    const event = await listedAs({ userRole: 'fotografo', userId: 'photographer-a' });
+    expect(event.photographers).toEqual([expect.objectContaining({
+        photographerId: 'photographer-a', commissionType: 'fixed', fixedAmount: 40,
+        balance: { commissionType: 'fixed', commissionTotal: 40, reservedOrPaidTotal: 5, availableBalance: 35 }
+    })]);
+    for (const key of ['totalRevenue', 'paidOrdersCount', 'requestedAmount', 'organizerBalance']) expect(event).not.toHaveProperty(key);
+    expect(sequelize.query.mock.calls.some(([sql]) => sql.includes('order_items'))).toBe(false);
+});
+
+test('a percentage photographer keeps sales figures but cannot see other photographers', async () => {
+    const event = await listedAs({ userRole: 'fotografo', userId: 'photographer-b' });
+    expect(event.totalRevenue).toBe(30);
+    expect(event.photographers).toHaveLength(1);
+    expect(event.photographers[0]).toMatchObject({ photographerId: 'photographer-b', balance: { commissionTotal: 15 } });
+});
+
+test('an organizer never sees fixed amounts of photographers', async () => {
+    const event = await listedAs({ userRole: 'organizador', userId: 'organizer-a' });
+    expect(event.photographers.map(item => item.photographerId)).toEqual(['photographer-a', 'photographer-b']);
+    expect(JSON.stringify(event.photographers)).not.toContain('fixedAmount');
+    expect(JSON.stringify(event.photographers)).not.toContain('balance');
+});
+
+test('the balance of a fixed-amount photographer carries no sales data and a photographer without link is refused', async () => {
+    EventPhotographer.findOne.mockResolvedValue(link('photographer-a', { commissionType: 'fixed', commissionPercentage: null, fixedAmount: '12.50' }));
+    const balance = await commissionService.getEventCommissionBalance({ id: 'event-a' }, 'photographer', { userId: 'photographer-a' });
+    expect(balance).toEqual({ commissionType: 'fixed', commissionTotal: 12.5, reservedOrPaidTotal: 0, availableBalance: 12.5 });
+    EventPhotographer.findOne.mockResolvedValue(null);
+    await expect(commissionService.getEventCommissionBalance({ id: 'event-a' }, 'photographer', { userId: 'intruder' }))
+        .rejects.toMatchObject({ statusCode: 403 });
+});
+
+test('a withdrawal of a fixed amount is limited to the fixed amount without exposing revenue', async () => {
+    adjustment = `INSERT INTO withdrawal_requests VALUES ('event-a', 5, 'paid', NULL, 'photographer-a');`;
+    Event.findByPk.mockResolvedValue({ id: 'event-a', approvalStatus: 'approved' });
+    EventPhotographer.findOne.mockResolvedValue(link('photographer-a', { commissionType: 'fixed', commissionPercentage: null, fixedAmount: 40 }));
+    User.findByPk.mockResolvedValue({ pixKey: 'pix' });
+    WithdrawalRequest.create.mockResolvedValue({ id: 'withdrawal' });
+    const send = async amount => {
+        const next = jest.fn();
+        await withdrawalController.create({ body: { eventId: 'event-a', amount }, userId: 'photographer-a', userRole: 'fotografo' }, { status: jest.fn().mockReturnThis(), json: jest.fn() }, next);
+        return next;
+    };
+    expect(await send(35)).not.toHaveBeenCalled();
+    expect(await send(35.01)).toHaveBeenCalledWith(expect.objectContaining({ message: 'Valor solicitado excede o saldo disponível (R$ 35.00)' }));
+    const balanceRes = { json: jest.fn() };
+    await withdrawalController.getBalance({ params: { eventId: 'event-a' }, query: {}, userId: 'photographer-a', userRole: 'fotografo' }, balanceRes, jest.fn());
+    const { balance } = balanceRes.json.mock.calls[0][0].data;
+    expect(Object.keys(balance).sort()).toEqual(['availableBalance', 'commissionTotal', 'commissionType', 'reservedOrPaidTotal']);
 });
 
 test('percentage changes recalculate all sales but keep previous photographer payouts deducted', async () => {
     adjustment = "INSERT INTO withdrawal_requests VALUES ('event-a', 5, 'paid', NULL, 'photographer');";
-    const event = { id: 'event-a', photographerCommissionPercentage: 50 };
-    expect((await commissionService.getEventCommissionBalance(event, 'photographer')).availableBalance).toBe(10);
-    event.photographerCommissionPercentage = 20;
-    expect(await commissionService.getEventCommissionBalance(event, 'photographer')).toMatchObject({
-        commissionTotal: 6, reservedOrPaidTotal: 5, availableBalance: 1
-    });
-    event.photographerCommissionPercentage = 0;
-    expect((await commissionService.getEventCommissionBalance(event, 'photographer')).availableBalance).toBe(0);
+    const event = { id: 'event-a' };
+    const balanceFor = percentage => {
+        EventPhotographer.findOne.mockResolvedValue(link('photographer', { commissionPercentage: percentage }));
+        return commissionService.getEventCommissionBalance(event, 'photographer', { userId: 'photographer' });
+    };
+    expect((await balanceFor(50)).availableBalance).toBe(10);
+    expect(await balanceFor(20)).toMatchObject({ commissionTotal: 6, reservedOrPaidTotal: 5, availableBalance: 1 });
+    expect((await balanceFor(0)).availableBalance).toBe(0);
 });
 
 test.each([

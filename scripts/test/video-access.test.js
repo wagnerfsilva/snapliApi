@@ -3,6 +3,7 @@
 jest.mock('../../src/models', () => ({
     Photo: { findByPk: jest.fn(), create: jest.fn(), update: jest.fn() }, Event: { findByPk: jest.fn() },
     Order: { findOne: jest.fn() }, OrderItem: {}, MediaFace: {},
+    EventPhotographer: { findAll: jest.fn(async () => []), findOne: jest.fn(async () => null) },
     sequelize: { transaction: jest.fn() }
 }));
 jest.mock('../../src/services/video-upload.service', () => ({ PART_SIZE: 8388608, validateUpload: jest.fn(() => 'video/mp4'), validateParts: jest.fn(), start: jest.fn(), finish: jest.fn(), cancel: jest.fn(), part: jest.fn() }));

@@ -7,7 +7,7 @@ const imageService = require('../services/image.service');
 const rekognitionService = require('../services/rekognition.service');
 const logger = require('../utils/logger');
 const { previewUrls } = require('../services/media-preview.service');
-const { assertEventAccess, fail } = require('../services/event-access.service');
+const { assertEventAccess, hidesSales, fail } = require('../services/event-access.service');
 
 class PhotoController {
     /**
@@ -39,7 +39,7 @@ class PhotoController {
                     fail(409, 'Evento aguardando aprovação do administrador');
                 }
             } else {
-                assertEventAccess(req, event, true);
+                await assertEventAccess(req, event, true);
             }
             if (event.archivedAt) {
                 return res.status(409).json({
@@ -140,7 +140,7 @@ class PhotoController {
 
             // Media was removed from S3 when the event was archived
             const event = await Event.findByPk(eventId);
-            assertEventAccess(req, event, true);
+            await assertEventAccess(req, event, true);
             if (event.archivedAt) {
                 return res.json({
                     success: true,
@@ -198,7 +198,7 @@ class PhotoController {
                     {
                         model: Event,
                         as: 'event',
-                        attributes: ['id', 'name', 'date', 'createdBy', 'photographerId', 'organizerId', 'approvalStatus']
+                        attributes: ['id', 'name', 'date', 'createdBy', 'organizerId', 'approvalStatus']
                     }
                 ]
             });
@@ -210,7 +210,7 @@ class PhotoController {
                 });
             }
 
-            assertEventAccess(req, photo.event, true);
+            await assertEventAccess(req, photo.event, true);
             const photoData = {
                 ...photo.toJSON(),
                 ...(await previewUrls(photo, { includeVideoPreview: true }))
@@ -242,7 +242,7 @@ class PhotoController {
             }
 
             const event = await Event.findByPk(photo.eventId);
-            assertEventAccess(req, event, true);
+            await assertEventAccess(req, event, true);
             // Check if photo has been sold
             if (photo.mediaType === 'video') {
                 if (['processing', 'pending'].includes(photo.processingStatus)) {
@@ -251,9 +251,12 @@ class PhotoController {
             }
             const salesCount = await OrderItem.count({ where: { photoId: id } });
             if (salesCount > 0) {
+                const salesHidden = await hidesSales(req, event.id);
                 return res.status(409).json({
                     success: false,
-                    message: `Esta foto não pode ser excluída pois possui ${salesCount} venda(s) associada(s)`
+                    message: salesHidden
+                        ? 'Esta foto não pode ser excluída'
+                        : `Esta foto não pode ser excluída pois possui ${salesCount} venda(s) associada(s)`
                 });
             }
 
@@ -327,7 +330,7 @@ class PhotoController {
                 });
             }
 
-            assertEventAccess(req, await Event.findByPk(photo.eventId), true);
+            await assertEventAccess(req, await Event.findByPk(photo.eventId), true);
             // Generate pre-signed URL (valid for 1 hour)
             const downloadUrl = await s3Service.generatePresignedUrl(
                 photo.originalKey,
@@ -373,7 +376,7 @@ class PhotoController {
                 });
             }
 
-            assertEventAccess(req, event, true);
+            await assertEventAccess(req, event, true);
 
             if (event.archivedAt) {
                 return res.json({
@@ -458,7 +461,7 @@ class PhotoController {
                 });
             }
 
-            assertEventAccess(req, await Event.findByPk(photo.eventId), true);
+            await assertEventAccess(req, await Event.findByPk(photo.eventId), true);
             if (photo.mediaType === 'video') {
                 if (photo.processingStatus !== 'failed' || photo.uploadStatus !== 'completed') {
                     return res.status(409).json({ success: false, message: 'Somente videos enviados com falha podem ser reprocessados' });

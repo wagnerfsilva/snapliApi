@@ -5,7 +5,7 @@ const logger = require('../utils/logger');
 const crypto = require('crypto');
 const { quoteVideos } = require('../services/video-pricing.service');
 const { Op, fn, col, where } = require('sequelize');
-const { isEventAvailable, assertEventAccess } = require('../services/event-access.service');
+const { isEventAvailable, assertEventAccess, hidesSales, fixedCommissionEventIds } = require('../services/event-access.service');
 
 exports.listCourtesyOrders = async (req, res) => {
     try {
@@ -446,6 +446,10 @@ exports.getOrder = async (req, res) => {
 exports.listOrders = async (req, res) => {
     try {
         const { status, limit = 50, offset = 0 } = req.query;
+
+        if (req.userRole === 'fotografo' && (await fixedCommissionEventIds(req.userId)).length) {
+            return res.status(403).json({ error: 'Acesso negado' });
+        }
 
         const where = {};
         if (status) {
@@ -892,7 +896,10 @@ exports.listOrdersByEvent = async (req, res) => {
         if (req.userRole === 'organizador') {
             return res.status(403).json({ error: 'Acesso negado' });
         }
-        assertEventAccess(req, await Event.findByPk(eventId), true);
+        await assertEventAccess(req, await Event.findByPk(eventId), true);
+        if (await hidesSales(req, eventId)) {
+            return res.status(403).json({ error: 'Acesso negado' });
+        }
 
         const orders = await Order.findAll({
             where: req.userRole === 'admin' ? {} : { status: { [Op.ne]: 'courtesy' } },

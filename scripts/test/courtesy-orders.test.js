@@ -8,6 +8,7 @@ jest.mock('../../src/models', () => ({
     Photo: { findAll: jest.fn(), destroy: jest.fn() },
     Event: { findByPk: jest.fn() },
     User: { findByPk: jest.fn() },
+    EventPhotographer: { findOne: jest.fn(), findAll: jest.fn() },
     sequelize: { transaction: jest.fn() }
 }));
 jest.mock('../../src/services/pix.service', () => ({
@@ -29,7 +30,7 @@ const request = require('supertest');
 const jwt = require('jsonwebtoken');
 const { Sequelize, DataTypes, Op, fn, col, where } = require('sequelize');
 const jwtConfig = require('../../src/config/jwt');
-const { Order, OrderItem, Photo, Event, User, sequelize } = require('../../src/models');
+const { Order, OrderItem, Photo, Event, User, EventPhotographer, sequelize } = require('../../src/models');
 const pix = require('../../src/services/pix.service');
 const email = require('../../src/services/email.service');
 const storage = require('../../src/services/s3.service');
@@ -88,6 +89,8 @@ beforeEach(() => {
     OrderItem.bulkCreate.mockResolvedValue([]);
     Photo.findAll.mockResolvedValue([media()]);
     Event.findByPk.mockResolvedValue({ id: 'event-id', createdBy: 'admin-id', approvalStatus: 'approved' });
+    EventPhotographer.findOne.mockResolvedValue(null);
+    EventPhotographer.findAll.mockResolvedValue([]);
     Order.findByPk.mockResolvedValue(null);
     Order.findOne.mockResolvedValue(null);
     Order.findAll.mockResolvedValue([]);
@@ -622,6 +625,16 @@ test('event listing excludes courtesy before loading orders for photographers', 
         .auth(token('fotografo'), { type: 'bearer' });
     expect(response.status).toBe(200);
     expect(Order.findAll.mock.calls[0][0].where).toEqual({ status: { [Op.ne]: 'courtesy' } });
+});
+
+test('photographers paid a fixed amount cannot read any order listing', async () => {
+    EventPhotographer.findOne.mockResolvedValue({ commissionType: 'fixed' });
+    EventPhotographer.findAll.mockResolvedValue([{ eventId: 'event-id' }]);
+    expect((await request(app).get('/orders/event/event-id').auth(token('fotografo'), { type: 'bearer' })).status).toBe(403);
+    expect((await request(app).get('/orders').auth(token('fotografo'), { type: 'bearer' })).status).toBe(403);
+    expect(Order.findAll).not.toHaveBeenCalled();
+    EventPhotographer.findOne.mockResolvedValue({ commissionType: 'percentage' });
+    expect((await request(app).get('/orders/event/event-id').auth(token('fotografo'), { type: 'bearer' })).status).toBe(200);
 });
 
 test('organizers remain blocked from event order details', async () => {

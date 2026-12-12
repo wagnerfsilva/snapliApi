@@ -32,6 +32,7 @@ router.use(authenticate, authorize('admin', 'organizador', 'fotografo'));
 
 router.get('/balance/:eventId', param('eventId').isUUID(),
     query('commissionType').optional().isIn(['organizer', 'photographer']).withMessage('Tipo de comissão inválido'),
+    query('photographerId').optional().isUUID().withMessage('photographerId inválido'),
     validate, withdrawalController.getBalance);
 router.get('/', withdrawalController.getAll);
 router.post('/', createValidation, validate, withdrawalController.create);

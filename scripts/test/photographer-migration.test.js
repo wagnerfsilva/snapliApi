@@ -86,18 +86,22 @@ test('rollback refuses to erase photographer withdrawal history', async () => {
     expect(queryInterface.sequelize.query.mock.calls[0][0]).toMatch(/^LOCK TABLE withdrawal_requests/);
 });
 
-test('models enforce the commission ceiling and exactly one withdrawal beneficiary without connecting to a database', async () => {
+test('models enforce photographer commission limits and exactly one withdrawal beneficiary without connecting to a database', async () => {
     const sequelize = new Sequelize('postgres://test:test@127.0.0.1/test', { logging: false });
     try {
-        const Event = require('../../src/models/event')(sequelize, DataTypes);
+        const EventPhotographer = require('../../src/models/eventPhotographer')(sequelize, DataTypes);
         const Withdrawal = require('../../src/models/withdrawalRequest')(sequelize, DataTypes);
-        const event = Event.build({
-            name: 'Evento', date: new Date(), createdBy: 'creator',
-            organizerCommissionPercentage: 15, photographerCommissionPercentage: 85.01
-        });
-        await expect(event.validate()).rejects.toThrow('A soma das comissões');
-        event.photographerCommissionPercentage = 85;
-        await expect(event.validate()).resolves.toBeDefined();
+        const link = EventPhotographer.build({ eventId: 'event', photographerId: 'photographer', commissionPercentage: 100.01 });
+        await expect(link.validate()).rejects.toThrow();
+        link.commissionPercentage = 100;
+        await expect(link.validate()).resolves.toBeDefined();
+        link.commissionType = 'other';
+        await expect(link.validate()).rejects.toThrow();
+        link.commissionType = 'fixed';
+        link.fixedAmount = 0;
+        await expect(link.validate()).rejects.toThrow();
+        link.fixedAmount = 150;
+        await expect(link.validate()).resolves.toBeDefined();
         const withdrawal = Withdrawal.build({ eventId: 'event', amount: 10 });
         await expect(withdrawal.validate()).rejects.toThrow('exatamente um beneficiário');
         withdrawal.photographerId = 'photographer';

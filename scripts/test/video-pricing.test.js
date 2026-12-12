@@ -7,6 +7,7 @@ jest.mock('../../src/models', () => ({
     Photo: { findAll: jest.fn() },
     Event: { create: jest.fn(), findByPk: jest.fn() },
     User: { findByPk: jest.fn() },
+    EventPhotographer: { findAll: jest.fn(async () => []), findOne: jest.fn(async () => null), create: jest.fn() },
     Order: { create: jest.fn(), findByPk: jest.fn(), findOne: jest.fn() },
     OrderItem: { create: jest.fn() },
     sequelize: { transaction: jest.fn() }

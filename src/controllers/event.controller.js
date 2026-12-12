@@ -1,11 +1,13 @@
-const { Event, Photo, User, sequelize } = require('../models');
+const { Event, EventPhotographer, Photo, User, sequelize } = require('../models');
 const { Op, QueryTypes } = require('sequelize');
 const logger = require('../utils/logger');
 const { validateVideoPricing } = require('../services/video-pricing.service');
 const { eventScope, assertEventAccess, fail } = require('../services/event-access.service');
-const { validateEventCommissions, calculateCommissionBalance } = require('../services/commission.service');
+const {
+    validateEventCommissions, calculateCommissionBalance, calculateFixedBalance, getEventPhotographers, syncEventPhotographers
+} = require('../services/commission.service');
 
-const commissionKeys = ['organizerId', 'organizerCommissionPercentage', 'photographerId', 'photographerCommissionPercentage'];
+const commissionKeys = ['organizerId', 'organizerCommissionPercentage', 'photographers'];
 
 function eventChanges(body, current) {
     const data = {};
@@ -44,14 +46,67 @@ function clampFreePhotosCount(value) {
     return Math.min(Math.max(parsed, 0), 3);
 }
 
-// Computes revenue/paid orders/requested amount for the given events in 2 batched
-// queries (instead of correlated subqueries evaluated per event row).
-async function attachSalesMetrics(events) {
+const photographerAttributes = ['id', 'name', 'email'];
+
+function plainLink(link) {
+    return {
+        photographerId: link.photographerId,
+        commissionType: link.commissionType,
+        commissionPercentage: link.commissionPercentage,
+        fixedAmount: link.fixedAmount,
+        photographer: link.photographer
+            ? { id: link.photographer.id, name: link.photographer.name, email: link.photographer.email }
+            : undefined
+    };
+}
+
+// Admin sees every photographer; a photographer only their own link; an organizer never sees fixed amounts.
+function visibleLinks(req, links, balanceOf = () => undefined) {
+    return links
+        .filter(link => req.userRole !== 'fotografo' || link.photographerId === req.userId)
+        .map(link => {
+            const data = plainLink(link);
+            if (req.userRole === 'organizador') delete data.fixedAmount;
+            const balance = balanceOf(link);
+            return balance ? { ...data, balance } : data;
+        });
+}
+
+async function loadLinks(eventIds) {
+    const links = await EventPhotographer.findAll({
+        where: { eventId: { [Op.in]: eventIds } },
+        include: [{ model: User, as: 'photographer', attributes: photographerAttributes }],
+        order: [['createdAt', 'ASC']]
+    });
+    const byEvent = new Map();
+    for (const link of links) {
+        if (!byEvent.has(link.eventId)) byEvent.set(link.eventId, []);
+        byEvent.get(link.eventId).push(link);
+    }
+    return byEvent;
+}
+
+async function attachPhotographers(events, req) {
+    if (events.length === 0) return;
+    const linksByEvent = await loadLinks(events.map(e => e.id));
+    for (const event of events) {
+        event.setDataValue('photographers', visibleLinks(req, linksByEvent.get(event.id) || []));
+    }
+}
+
+// Computes revenue/paid orders/requested amount for the given events in batched queries
+// (instead of correlated subqueries evaluated per event row). Events where the requesting
+// photographer is paid a fixed amount get no sales data at all.
+async function attachSalesMetrics(events, req) {
     if (events.length === 0) return;
     const eventIds = events.map(e => e.id);
+    const linksByEvent = await loadLinks(eventIds);
+    const isHidden = event => req.userRole === 'fotografo' && (linksByEvent.get(event.id) || [])
+        .some(link => link.photographerId === req.userId && link.commissionType === 'fixed');
+    const visibleIds = events.filter(event => !isHidden(event)).map(e => e.id);
 
     const [salesRows, withdrawalRows] = await Promise.all([
-        sequelize.query(
+        visibleIds.length === 0 ? [] : sequelize.query(
             `
             WITH event_orders AS (
                 SELECT p."eventId", o.id AS "orderId", o."totalAmount", SUM(oi.price) AS "eventPrice"
@@ -75,33 +130,48 @@ async function attachSalesMetrics(events) {
             INNER JOIN order_totals ot ON ot."orderId" = eo."orderId"
             GROUP BY eo."eventId"
             `,
-            { replacements: { eventIds }, type: QueryTypes.SELECT }
+            { replacements: { eventIds: visibleIds }, type: QueryTypes.SELECT }
         ),
         sequelize.query(
             `
-            SELECT "eventId",
-                COALESCE(SUM(CASE WHEN "organizerId" IS NOT NULL THEN amount ELSE 0 END), 0) AS "requestedAmount",
-                COALESCE(SUM(CASE WHEN "photographerId" IS NOT NULL THEN amount ELSE 0 END), 0) AS "photographerRequestedAmount"
+            SELECT "eventId", "photographerId",
+                COALESCE(SUM(amount), 0) AS "requestedAmount"
             FROM withdrawal_requests
             WHERE "eventId" IN (:eventIds)
             AND status IN ('pending', 'approved', 'paid')
-            GROUP BY "eventId"
+            GROUP BY "eventId", "photographerId"
             `,
             { replacements: { eventIds }, type: QueryTypes.SELECT }
         )
     ]);
 
     const sales = new Map(salesRows.map(r => [r.eventId, r]));
-    const withdrawals = new Map(withdrawalRows.map(r => [r.eventId, r]));
+    const organizerRequested = new Map();
+    const photographerRequested = new Map();
+    for (const row of withdrawalRows) {
+        if (row.photographerId) photographerRequested.set(`${row.eventId}:${row.photographerId}`, row.requestedAmount);
+        else organizerRequested.set(row.eventId, row.requestedAmount);
+    }
 
     for (const event of events) {
+        const links = linksByEvent.get(event.id) || [];
         const sale = sales.get(event.id);
-        event.setDataValue('totalRevenue', sale ? sale.totalRevenue : '0');
+        const hidden = isHidden(event);
+        const revenue = sale ? sale.totalRevenue : '0';
+        const balanceOf = link => {
+            if (req.userRole === 'organizador') return undefined;
+            const reserved = photographerRequested.get(`${event.id}:${link.photographerId}`) ?? '0';
+            return link.commissionType === 'fixed'
+                ? calculateFixedBalance(link.fixedAmount, reserved)
+                : calculateCommissionBalance(revenue, link.commissionPercentage, reserved);
+        };
+        event.setDataValue('photographers', visibleLinks(req, links, balanceOf));
+        if (hidden) continue;
+        const requested = organizerRequested.get(event.id) ?? '0';
+        event.setDataValue('totalRevenue', revenue);
         event.setDataValue('paidOrdersCount', sale ? sale.paidOrdersCount : '0');
-        event.setDataValue('requestedAmount', withdrawals.get(event.id)?.requestedAmount ?? '0');
-        event.setDataValue('photographerRequestedAmount', withdrawals.get(event.id)?.photographerRequestedAmount ?? '0');
-        event.setDataValue('organizerBalance', calculateCommissionBalance(sale?.totalRevenue || 0, event.organizerCommissionPercentage, withdrawals.get(event.id)?.requestedAmount));
-        event.setDataValue('photographerBalance', calculateCommissionBalance(sale?.totalRevenue || 0, event.photographerCommissionPercentage, withdrawals.get(event.id)?.photographerRequestedAmount));
+        event.setDataValue('requestedAmount', requested);
+        event.setDataValue('organizerBalance', calculateCommissionBalance(revenue, event.organizerCommissionPercentage, requested));
     }
 }
 
@@ -171,16 +241,11 @@ class EventController {
                         model: User,
                         as: 'organizer',
                         attributes: ['id', 'name', 'email']
-                    },
-                    {
-                        model: User,
-                        as: 'photographer',
-                        attributes: ['id', 'name', 'email']
                     }
                 ]
             });
 
-            await attachSalesMetrics(events);
+            await attachSalesMetrics(events, req);
 
             res.json({
                 success: true,
@@ -217,11 +282,6 @@ class EventController {
                         model: User,
                         as: 'organizer',
                         attributes: ['id', 'name', 'email']
-                    },
-                    {
-                        model: User,
-                        as: 'photographer',
-                        attributes: ['id', 'name', 'email']
                     }
                 ]
             });
@@ -233,7 +293,8 @@ class EventController {
                 });
             }
 
-            assertEventAccess(req, event);
+            await assertEventAccess(req, event);
+            await attachPhotographers([event], req);
 
             res.json({
                 success: true,
@@ -252,16 +313,22 @@ class EventController {
             const isPhotographer = req.userRole === 'fotografo';
             const commissions = await validateEventCommissions({
                 ...req.body,
-                ...(isPhotographer && { photographerId: req.userId })
+                // A photographer only proposes their own commission; the admin reviews it on approval.
+                ...(isPhotographer && { photographers: [{ ...req.body.photographers?.[0], photographerId: req.userId }] })
             }, {}, { requirePercentages: true });
-            const event = await Event.create({
-                ...eventChanges(req.body),
-                ...commissions,
-                createdBy: req.userId,
-                approvalStatus: isPhotographer ? 'pending' : 'approved',
-                isActive: !isPhotographer,
-                approvedBy: isPhotographer ? null : req.userId,
-                approvedAt: isPhotographer ? null : new Date()
+            const { photographers, ...organizerCommission } = commissions;
+            const event = await sequelize.transaction(async transaction => {
+                const created = await Event.create({
+                    ...eventChanges(req.body),
+                    ...organizerCommission,
+                    createdBy: req.userId,
+                    approvalStatus: isPhotographer ? 'pending' : 'approved',
+                    isActive: !isPhotographer,
+                    approvedBy: isPhotographer ? null : req.userId,
+                    approvedAt: isPhotographer ? null : new Date()
+                }, { transaction });
+                await syncEventPhotographers(created.id, photographers, { transaction });
+                return created;
             });
 
             logger.info(`Evento criado: ${event.id} - ${event.name}`);
@@ -288,13 +355,20 @@ class EventController {
             if (req.userRole !== 'admin' && changesCommissions) fail(403, 'Somente o administrador pode alterar comissões');
             const event = await sequelize.transaction(async transaction => {
                 const current = await Event.findByPk(req.params.id, { transaction, lock: transaction.LOCK.UPDATE });
-                assertEventAccess(req, current, req.userRole !== 'admin');
+                await assertEventAccess(req, current, req.userRole !== 'admin');
                 if (current.archivedAt) fail(409, 'Evento arquivado não pode ser editado');
                 if (current.approvalStatus !== 'approved' && [true, 'true'].includes(req.body.isActive)) {
                     fail(409, 'Aprove o evento antes de ativá-lo');
                 }
                 const data = eventChanges(req.body, current);
-                if (changesCommissions) Object.assign(data, await validateEventCommissions(req.body, current, { transaction }));
+                if (changesCommissions) {
+                    const { photographers, ...organizerCommission } = await validateEventCommissions(req.body, current, {
+                        transaction,
+                        currentPhotographers: await getEventPhotographers(current.id, { transaction })
+                    });
+                    Object.assign(data, organizerCommission);
+                    if (photographers) await syncEventPhotographers(current.id, photographers, { transaction });
+                }
                 return current.update(data, { transaction });
             });
             logger.info(`Evento atualizado: ${event.id} - ${event.name}`);
@@ -317,10 +391,15 @@ class EventController {
                 if (current.archivedAt || current.approvalStatus !== 'pending') {
                     fail(409, 'Somente eventos pendentes e não arquivados podem ser aprovados');
                 }
-                const commissions = await validateEventCommissions(req.body, current, { requirePercentages: true, transaction });
+                const { photographers, ...organizerCommission } = await validateEventCommissions(req.body, current, {
+                    requirePercentages: true,
+                    transaction,
+                    currentPhotographers: await getEventPhotographers(current.id, { transaction })
+                });
+                if (photographers) await syncEventPhotographers(current.id, photographers, { transaction });
                 return current.update({
                     ...eventChanges(req.body, current),
-                    ...commissions,
+                    ...organizerCommission,
                     approvalStatus: 'approved',
                     isActive: true,
                     approvedBy: req.userId,
@@ -350,7 +429,7 @@ class EventController {
                 });
             }
 
-            assertEventAccess(req, event, req.userRole !== 'admin');
+            await assertEventAccess(req, event, req.userRole !== 'admin');
             if (event.archivedAt) {
                 return res.status(409).json({
                     success: false,
@@ -397,7 +476,7 @@ class EventController {
                 });
             }
 
-            assertEventAccess(req, event);
+            await assertEventAccess(req, event);
 
             const photos = await Photo.findAll({
                 where: { eventId: id },

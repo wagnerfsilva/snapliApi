@@ -8,6 +8,7 @@ jest.mock('../../src/models', () => ({
     Photo: { findAll: jest.fn() },
     Event: { findByPk: jest.fn() },
     User: { findByPk: jest.fn() },
+    EventPhotographer: { findAll: jest.fn(async () => []), findOne: jest.fn(async () => null) },
     sequelize: { transaction: jest.fn(), query: jest.fn() }
 }));
 jest.mock('../../src/config/jwt', () => ({

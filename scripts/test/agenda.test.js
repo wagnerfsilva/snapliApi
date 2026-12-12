@@ -3,7 +3,8 @@
 jest.mock('../../src/models', () => ({
     AgendaEntry: { findAll: jest.fn(), findOne: jest.fn(), create: jest.fn(), destroy: jest.fn() },
     Event: { findAll: jest.fn() },
-    User: { findByPk: jest.fn() }
+    User: { findByPk: jest.fn() },
+    sequelize: { escape: value => `'${value}'` }
 }));
 jest.mock('../../src/utils/logger', () => ({ error: jest.fn() }));
 jest.mock('../../src/config/jwt', () => ({
@@ -16,7 +17,7 @@ const express = require('express');
 const request = require('supertest');
 const jwt = require('jsonwebtoken');
 const jwtConfig = require('../../src/config/jwt');
-const { Op } = require('sequelize');
+const { Op, literal } = require('sequelize');
 const { AgendaEntry, Event, User } = require('../../src/models');
 const router = require('../../src/routes/agenda.routes');
 const entryId = 'c0d582d7-b530-41a2-88fa-6e9d178e9b08';
@@ -43,7 +44,12 @@ beforeEach(() => {
 });
 
 test.each([
-    ['fotografo', { [Op.or]: [{ createdBy: 'current-user' }, { photographerId: 'current-user' }] }],
+    ['fotografo', {
+        [Op.or]: [
+            { createdBy: 'current-user' },
+            { id: { [Op.in]: literal(`(SELECT "eventId" FROM event_photographers WHERE "photographerId" = 'current-user')`) } }
+        ]
+    }],
     ['organizador', { organizerId: 'current-user' }],
     ['admin', {}]
 ])('agenda respects %s event visibility and always isolates personal entries', async (role, ownership) => {

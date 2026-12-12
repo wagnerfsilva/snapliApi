@@ -3,6 +3,7 @@
 jest.mock('../../src/models', () => ({
     User: { findByPk: jest.fn(), findOne: jest.fn(), create: jest.fn(), findAll: jest.fn() },
     Event: { findByPk: jest.fn() },
+    EventPhotographer: { findAll: jest.fn(async () => []), findOne: jest.fn(async () => null) },
     Photo: { create: jest.fn() }, MediaFace: {}, OrderItem: {}
 }));
 jest.mock('../../src/config/jwt', () => ({

@@ -17,7 +17,7 @@ async function ownVideo(req, res, transaction) {
         res.status(404).json({ success: false, message: 'Video nao encontrado' });
         return null;
     }
-    assertEventAccess(req, photo.event, true);
+    await assertEventAccess(req, photo.event, true);
     return photo;
 }
 
@@ -27,7 +27,7 @@ exports.start = async (req, res, next) => {
     try {
         const event = await Event.findByPk(req.body.eventId);
         if (!event) return res.status(404).json({ success: false, message: 'Evento nao encontrado' });
-        assertEventAccess(req, event, true);
+        await assertEventAccess(req, event, true);
         if (event.archivedAt) return res.status(409).json({ success: false, message: 'Evento arquivado nao aceita novos uploads' });
         if (!event.isActive || !event.videoEnabled) return res.status(400).json({ success: false, message: 'Habilite videos e configure seus precos no evento' });
         if (!require('../services/video-lambda.service').isReady()) {

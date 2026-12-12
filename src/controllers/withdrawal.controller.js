@@ -1,7 +1,7 @@
-const { WithdrawalRequest, Event, User, sequelize } = require('../models');
+const { WithdrawalRequest, Event, EventPhotographer, User, sequelize } = require('../models');
 const commissionService = require('../services/commission.service');
 const emailService = require('../services/email.service');
-const { fail } = require('../services/event-access.service');
+const { fail, getPhotographerLink } = require('../services/event-access.service');
 const logger = require('../utils/logger');
 
 const TRANSITIONS = {
@@ -16,18 +16,33 @@ function commissionType(req) {
     fail(403, 'Acesso negado');
 }
 
+// Who the balance belongs to: the caller, or (admin) the photographer given in the query / the only one linked.
+async function balanceBeneficiary(req, type, event) {
+    const fields = commissionService.commissionFields(type);
+    if (type === 'organizer') {
+        if (req.userRole !== 'admin' && event[fields.id] !== req.userId) fail(403, 'Acesso negado a este saldo');
+        return event[fields.id];
+    }
+    if (req.userRole !== 'admin') return req.userId;
+    const links = await EventPhotographer.findAll({ where: { eventId: event.id } });
+    const link = req.query.photographerId
+        ? links.find(item => item.photographerId === req.query.photographerId)
+        : links.length === 1 && links[0];
+    if (!link) fail(400, 'Informe o fotógrafo do evento');
+    return link.photographerId;
+}
+
 class WithdrawalController {
     async getBalance(req, res, next) {
         try {
             const type = commissionType(req);
-            const fields = commissionService.commissionFields(type);
             const event = await Event.findByPk(req.params.eventId);
             if (!event) fail(404, 'Evento não encontrado');
-            if (req.userRole !== 'admin' && event[fields.id] !== req.userId) fail(403, 'Acesso negado a este saldo');
+            const userId = await balanceBeneficiary(req, type, event);
             if (event.approvalStatus !== 'approved') fail(409, 'Evento aguardando aprovação do administrador');
             const [balance, hasOpenRequest] = await Promise.all([
-                commissionService.getEventCommissionBalance(event, type),
-                commissionService.hasOpenWithdrawalRequest(event.id, type)
+                commissionService.getEventCommissionBalance(event, type, { userId }),
+                commissionService.hasOpenWithdrawalRequest(event.id, type, { userId })
             ]);
             res.json({ success: true, data: { balance, hasOpenRequest, commissionType: type } });
         } catch (error) {
@@ -47,14 +62,16 @@ class WithdrawalController {
             const { withdrawalRequest, event, beneficiary } = await sequelize.transaction(async transaction => {
                 const event = await Event.findByPk(eventId, { transaction, lock: transaction.LOCK.UPDATE });
                 if (!event) fail(404, 'Evento não encontrado');
-                if (event[fields.id] !== req.userId) fail(403, 'Você não é o beneficiário desta comissão');
+                if (type === 'organizer' ? event[fields.id] !== req.userId : !(await getPhotographerLink(event.id, req.userId, { transaction }))) {
+                    fail(403, 'Você não é o beneficiário desta comissão');
+                }
                 if (event.approvalStatus !== 'approved') fail(409, 'Evento aguardando aprovação do administrador');
                 const beneficiary = await User.findByPk(req.userId, { transaction });
                 if (!beneficiary?.pixKey) fail(400, 'Cadastre sua chave PIX antes de solicitar um resgate');
-                if (await commissionService.hasOpenWithdrawalRequest(eventId, type, { transaction })) {
+                if (await commissionService.hasOpenWithdrawalRequest(eventId, type, { transaction, userId: req.userId })) {
                     fail(400, 'Já existe uma solicitação de resgate em aberto para esta comissão');
                 }
-                const balance = await commissionService.getEventCommissionBalance(event, type, { transaction });
+                const balance = await commissionService.getEventCommissionBalance(event, type, { transaction, userId: req.userId });
                 if (Math.round(Number(amount) * 100) > Math.round(balance.availableBalance * 100)) {
                     fail(400, `Valor solicitado excede o saldo disponível (R$ ${balance.availableBalance.toFixed(2)})`);
                 }

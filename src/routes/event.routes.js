@@ -5,8 +5,11 @@ const eventController = require('../controllers/event.controller');
 const { authenticate, authorize } = require('../middleware/auth');
 const validate = require('../middleware/validate');
 const photographerValidation = [
-    body('photographerId').optional({ nullable: true }).isUUID().withMessage('photographerId inválido'),
-    body('photographerCommissionPercentage').optional({ nullable: true }).isFloat({ min: 0, max: 100 }).withMessage('Comissão deve ser entre 0 e 100')
+    body('photographers').optional().isArray({ max: 50 }).withMessage('Lista de fotógrafos inválida'),
+    body('photographers.*.photographerId').isUUID().withMessage('photographerId inválido'),
+    body('photographers.*.commissionType').isIn(['percentage', 'fixed']).withMessage('Tipo de comissão do fotógrafo inválido'),
+    body('photographers.*.commissionPercentage').optional({ nullable: true }).isFloat({ min: 0, max: 100 }).withMessage('Comissão deve ser entre 0 e 100'),
+    body('photographers.*.fixedAmount').optional({ nullable: true }).isFloat({ gt: 0 }).withMessage('Valor fixo deve ser positivo')
 ];
 
 // Validation rules

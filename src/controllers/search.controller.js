@@ -5,7 +5,7 @@ const s3Service = require('../services/s3.service');
 const logger = require('../utils/logger');
 const { previewUrls } = require('../services/media-preview.service');
 const { photoMatchConditions } = require('../services/face-search.service');
-const { eventScope, assertEventAccess, isEventAvailable, fail } = require('../services/event-access.service');
+const { eventScope, assertEventAccess, fixedCommissionEventIds, isEventAvailable, fail } = require('../services/event-access.service');
 
 function basenameWithoutExt(value) {
     if (!value) return null;
@@ -154,7 +154,7 @@ class SearchController {
 
             const event = await Event.findByPk(eventId);
             if (!event) fail(404, 'Evento não encontrado');
-            assertEventAccess(req, event);
+            await assertEventAccess(req, event);
             if (!isEventAvailable(event)) fail(409, 'Evento indisponível para busca');
             where[Op.or] = [{ mediaType: 'photo' }];
             if (event?.isActive && event.videoEnabled) {
@@ -216,6 +216,8 @@ class SearchController {
                     raw: true
                 });
                 const eventIds = myEvents.map(e => e.id);
+                const fixedEventIds = new Set(await fixedCommissionEventIds(req.userId));
+                const salesEventIds = eventIds.filter(id => !fixedEventIds.has(id));
 
                 if (eventIds.length === 0) {
                     return res.json({
@@ -230,13 +232,13 @@ class SearchController {
                     Photo.count({ where: photoWhere }),
                     Photo.count({ where: { ...photoWhere, faceCount: { [Op.gt]: 0 } } }),
                     Photo.sum('faceCount', { where: photoWhere }),
-                    sequelize.query(
+                    salesEventIds.length === 0 ? [] : sequelize.query(
                         `SELECT COUNT(oi.id)::int AS photos_sold, COALESCE(SUM(oi.price), 0) AS revenue
                          FROM order_items oi
                          INNER JOIN orders o ON o.id = oi."orderId"
                          INNER JOIN photos p ON p.id = oi."photoId"
                          WHERE o.status IN ('paid', 'completed') AND p."eventId" IN (:eventIds)`,
-                        { replacements: { eventIds }, type: QueryTypes.SELECT }
+                        { replacements: { eventIds: salesEventIds }, type: QueryTypes.SELECT }
                     )
                 ]);
 
@@ -330,7 +332,8 @@ class SearchController {
                     attributes: ['id'],
                     raw: true
                 });
-                const eventIds = myEvents.map(e => e.id);
+                const fixedEventIds = new Set(await fixedCommissionEventIds(req.userId));
+                const eventIds = myEvents.map(e => e.id).filter(id => !fixedEventIds.has(id));
 
                 if (eventIds.length === 0) {
                     return res.json({ success: true, data: { sales: [], groupBy, period: startDate && endDate ? 'custom' : period } });

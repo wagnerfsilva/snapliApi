@@ -90,7 +90,7 @@ module.exports = (sequelize, DataTypes) => {
             foreignKey: 'organizerId',
             as: 'organizedEvents'
         });
-        User.hasMany(models.Event, { foreignKey: 'photographerId', as: 'photographedEvents' });
+        User.hasMany(models.EventPhotographer, { foreignKey: 'photographerId', as: 'photographerEvents' });
 
         // User (organizador) can have multiple withdrawal requests
         User.hasMany(models.WithdrawalRequest, {
