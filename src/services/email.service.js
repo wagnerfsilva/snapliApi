@@ -299,7 +299,7 @@ Snapli - ${new Date().getFullYear()}
         ];
         const mailOptions = {
             from: process.env.SMTP_FROM || 'Snapli <noreply@snapli.com.br>',
-            to: 'wagnerdesignweb@gmail.com',
+            to: ['wagnerdesignweb@gmail.com', 'renatohelmut@gmail.com'],
             subject: 'Solicitação de resgate de comissão - Snapli',
             html: `<!DOCTYPE html>
 <html lang="pt-BR">
